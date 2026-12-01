@@ -1,26 +1,56 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  View, Text, TextInput, Pressable, ScrollView, StyleSheet, useColorScheme, Vibration, KeyboardAvoidingView, Platform,
+  View, Text, TextInput, Pressable, ScrollView, StyleSheet, Animated, Easing, Vibration, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useFonts } from 'expo-font';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as Haptics from 'expo-haptics';
-import { WORDS } from './src/words';
+import { BricolageGrotesque_600SemiBold } from '@expo-google-fonts/bricolage-grotesque/600SemiBold';
+import { BricolageGrotesque_800ExtraBold } from '@expo-google-fonts/bricolage-grotesque/800ExtraBold';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
+import { PACKS, PACK_NAMES, PACK_BY_NAME, TOTAL_PAIRS } from './src/words';
+
+/* ---------- Design tokens ----------
+   One committed dark look: the game is usually played in the evening, and a dark,
+   evenly lit screen gives away less in reflections than a bright one. */
+const C = {
+  bg: '#0A0C17',
+  bg2: '#121531',
+  surface: '#171B36',
+  surface2: '#20264A',
+  line: '#2C335C',
+  ink: '#F5F3FF',
+  muted: '#9AA0C6',
+  gold: '#FFC34D',      // primary action and highlight
+  goldInk: '#1B1405',
+  coral: '#FF5C7A',     // imposter, used only after the reveal
+  mint: '#3DDC97',      // good outcomes
+};
+const F = {
+  display: 'BricolageGrotesque_800ExtraBold',
+  displaySemi: 'BricolageGrotesque_600SemiBold',
+  body: 'Inter_400Regular',
+  bodySemi: 'Inter_600SemiBold',
+  bodyBold: 'Inter_700Bold',
+};
+const AVATAR_COLORS = ['#FFC34D', '#FF7A45', '#4CC9F0', '#3DDC97', '#C77DFF', '#FF4F8B', '#9BE564', '#7AA2FF', '#F7A072', '#48CAE4', '#FFD23F', '#06D6A0'];
 
 const STORE_KEY = 'imposter-word-game-v1';
-const CATEGORIES = [...Object.keys(WORDS), 'Custom'];
-const DEFAULT_SETTINGS = { imposters: 1, mode: 'blank', hint: true, knows: true, timer: 120, cats: Object.keys(WORDS), custom: '' };
+const DEFAULT_SETTINGS = { imposters: 1, mode: 'blank', hint: true, knows: true, timer: 120, cats: PACK_NAMES, custom: '' };
 const SAMPLE_PLAYERS = ['Aarav', 'Maya', 'Kabir', 'Zoe', 'Ishaan'];
-
-const LIGHT = { bg: '#EEF0F6', surface: '#FFFFFF', ink: '#16182B', muted: '#5C6178', line: '#D6D9E5', accent: '#E23D55', accentInk: '#FFFFFF', crew: '#2C62E8', good: '#18865A', sealed: '#1E2140', sealedInk: '#F2F3FA' };
-const DARK = { bg: '#0F1120', surface: '#181B30', ink: '#ECEEF8', muted: '#9DA2BD', line: '#2B2F4B', accent: '#FF5A70', accentInk: '#1A0A0E', crew: '#6E97FF', good: '#3CC48A', sealed: '#262A4C', sealedInk: '#F2F3FA' };
 
 const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const tap = () => Haptics.selectionAsync().catch(() => {});
+const maxImposters = (n) => Math.max(1, Math.floor((n - 1) / 2));
+const colorFor = (players, name) => AVATAR_COLORS[Math.max(0, players.indexOf(name)) % AVATAR_COLORS.length];
 
 function parseCustom(text) {
   return text.split('\n')
@@ -28,21 +58,20 @@ function parseCustom(text) {
     .filter((p) => p.length >= 1)
     .map((p) => [p[0], p[1] || p[0]]);
 }
-const maxImposters = (n) => Math.max(1, Math.floor((n - 1) / 2));
 
 export default function App() {
+  const [fontsLoaded] = useFonts({
+    BricolageGrotesque_600SemiBold, BricolageGrotesque_800ExtraBold, Inter_400Regular, Inter_600SemiBold, Inter_700Bold,
+  });
   return (
     <SafeAreaProvider>
-      <Game />
+      <StatusBar style="light" />
+      {fontsLoaded ? <Game /> : <View style={{ flex: 1, backgroundColor: C.bg }} />}
     </SafeAreaProvider>
   );
 }
 
 function Game() {
-  const scheme = useColorScheme();
-  const C = scheme === 'dark' ? DARK : LIGHT;
-  const s = useMemo(() => makeStyles(C), [C]);
-
   const [loaded, setLoaded] = useState(false);
   const [players, setPlayers] = useState(SAMPLE_PLAYERS);
   const [sample, setSample] = useState(true);
@@ -53,24 +82,26 @@ function Game() {
   const [screen, setScreen] = useState('setup');
   const [error, setError] = useState('');
 
-  // Load saved players, settings and scores
   useEffect(() => {
     AsyncStorage.getItem(STORE_KEY).then((raw) => {
-      if (raw) {
-        try {
-          const d = JSON.parse(raw);
-          if (Array.isArray(d.players)) { setPlayers(d.players); setSample(false); }
-          setScores(d.scores || {});
-          setSettings({ ...DEFAULT_SETTINGS, ...(d.settings || {}) });
-          setUsed(d.used || []);
-        } catch {}
-      }
+      if (!raw) return;
+      try {
+        const d = JSON.parse(raw);
+        if (Array.isArray(d.players)) { setPlayers(d.players); setSample(false); }
+        setScores(d.scores || {});
+        const st = { ...DEFAULT_SETTINGS, ...(d.settings || {}) };
+        // Drop pack names from older versions of the app.
+        st.cats = (st.cats || []).filter((c) => c === 'Custom' || PACK_BY_NAME[c]);
+        if (!st.cats.length) st.cats = PACK_NAMES;
+        setSettings(st);
+        setUsed(d.used || []);
+      } catch {}
     }).catch(() => {}).finally(() => setLoaded(true));
   }, []);
 
   useEffect(() => {
     if (!loaded || sample) return;
-    AsyncStorage.setItem(STORE_KEY, JSON.stringify({ players, scores, settings, used: used.slice(-200) })).catch(() => {});
+    AsyncStorage.setItem(STORE_KEY, JSON.stringify({ players, scores, settings, used: used.slice(-300) })).catch(() => {});
   }, [loaded, sample, players, scores, settings, used]);
 
   const update = (patch) => setSettings((st) => ({ ...st, ...patch }));
@@ -79,9 +110,9 @@ function Game() {
     setError('');
     if (players.length < 3) return setError('Add at least 3 players to start.');
     const pool = [];
-    settings.cats.forEach((c) => (WORDS[c] || []).forEach((pair) => pool.push({ cat: c, pair })));
-    if (settings.cats.includes('Custom')) parseCustom(settings.custom).forEach((pair) => pool.push({ cat: 'Custom', pair }));
-    if (!pool.length) return setError('Pick at least one word category, or add your own words.');
+    settings.cats.forEach((c) => (PACK_BY_NAME[c]?.pairs || []).forEach((pair) => pool.push({ cat: c, pair })));
+    if (settings.cats.includes('Custom')) parseCustom(settings.custom).forEach((pair) => pool.push({ cat: 'Your words', pair }));
+    if (!pool.length) return setError('Pick at least one word pack, or add your own words.');
 
     let fresh = pool.filter((x) => !used.includes(x.pair.join('|')));
     let nextUsed = used;
@@ -119,9 +150,9 @@ function Game() {
     setRound({ ...r, guessed, deltas: d });
   }
 
-  if (!loaded) return <View style={[s.fill, { backgroundColor: C.bg }]} />;
+  if (!loaded) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
 
-  const common = { C, s, players, settings, round, setRound, setScreen, quitRound };
+  const common = { players, settings, round, setRound, setScreen, quitRound };
   let body;
   if (screen === 'setup') {
     body = (
@@ -140,58 +171,93 @@ function Game() {
         update={update} onStart={startRound} onResetScores={() => setScores({})}
       />
     );
-  } else if (screen === 'pass') body = <Pass {...common} />;
-  else if (screen === 'reveal') body = <Reveal {...common} />;
+  } else if (screen === 'pass') body = <Pass key={`pass-${round.revealIdx}`} {...common} />;
+  else if (screen === 'reveal') body = <Reveal key={`rev-${round.revealIdx}`} {...common} />;
   else if (screen === 'clues') body = <Clues {...common} />;
   else if (screen === 'vote') body = <Vote {...common} />;
-  else body = <Result {...common} scores={scores} onGuess={finishRound} onFinish={finishRound} onAgain={startRound} />;
+  else body = <Result {...common} scores={scores} onGuess={finishRound} onAgain={startRound} />;
 
   return (
-    <SafeAreaView style={[s.fill, { backgroundColor: C.bg }]} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      {round ? <KeepAwake /> : null}
-      <KeyboardAvoidingView style={s.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        {body}
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+    <View style={{ flex: 1, backgroundColor: C.bg }}>
+      <LinearGradient colors={['#1C1838', C.bg]} style={StyleSheet.absoluteFill} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 0.55 }} />
+      <SafeAreaView style={{ flex: 1 }} edges={['top', 'left', 'right', 'bottom']}>
+        {round ? <KeepAwake /> : null}
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          {body}
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </View>
   );
 }
 
 function KeepAwake() { useKeepAwake(); return null; }
 
-/* ---------- Shared bits ---------- */
-function Btn({ s, title, onPress, variant = 'dark', disabled }) {
-  const style = variant === 'red' ? s.btnRed : variant === 'ghost' ? s.btnGhost : s.btn;
-  const text = variant === 'red' ? s.btnRedText : variant === 'ghost' ? s.btnGhostText : s.btnText;
+/* ---------- Small building blocks ---------- */
+function useEntrance(deps = []) {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    v.setValue(0);
+    Animated.timing(v, { toValue: 1, duration: 380, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+  return { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }] };
+}
+
+function Btn({ title, onPress, variant = 'gold', disabled, sub }) {
+  const scale = useRef(new Animated.Value(1)).current;
+  const to = (x) => Animated.spring(scale, { toValue: x, useNativeDriver: true, speed: 40, bounciness: 6 }).start();
+  const bg = variant === 'gold' ? s.btnGold : variant === 'coral' ? s.btnCoral : s.btnGhost;
+  const tx = variant === 'ghost' ? s.btnGhostText : s.btnText;
   return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={() => { tap(); onPress(); }}
-      style={({ pressed }) => [style, disabled && { opacity: 0.4 }, pressed && { opacity: 0.8 }]}>
-      <Text style={text}>{title}</Text>
-    </Pressable>
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <Pressable accessibilityRole="button" disabled={disabled}
+        onPressIn={() => to(0.96)} onPressOut={() => to(1)}
+        onPress={() => { tap(); onPress(); }}
+        style={[s.btn, bg, disabled && { opacity: 0.4 }]}>
+        <Text style={tx}>{title}</Text>
+        {sub ? <Text style={[s.btnSub, variant === 'ghost' && { color: C.muted }]}>{sub}</Text> : null}
+      </Pressable>
+    </Animated.View>
   );
 }
-function LinkBtn({ s, title, onPress }) {
-  return <Pressable onPress={onPress} style={s.link}><Text style={s.linkText}>{title}</Text></Pressable>;
+function LinkBtn({ title, onPress }) {
+  return <Pressable onPress={onPress} style={s.link} hitSlop={8}><Text style={s.linkText}>{title}</Text></Pressable>;
 }
-function Header({ s, sub }) {
+function Section({ title, right, children }) {
   return (
-    <View style={s.brand}>
-      <View style={{ flexShrink: 1 }}>
-        <Text style={s.label}>{sub}</Text>
-        <Text style={s.h1}>Imposter</Text>
+    <View style={s.section}>
+      <View style={s.sectionHead}>
+        <Text style={s.sectionTitle}>{title}</Text>
+        {right}
       </View>
-      <View style={s.tape}><Text style={s.tapeText}>TRUST NO ONE</Text></View>
+      {children}
     </View>
   );
 }
-function Seg({ s, options, value, onChange, maxEnabled }) {
+function Avatar({ name, color, size = 40 }) {
+  return (
+    <View style={[s.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: color }]}>
+      <Text style={[s.avatarText, { fontSize: size * 0.45 }]}>{(name || '?').trim().charAt(0).toUpperCase()}</Text>
+    </View>
+  );
+}
+function Mask({ size = 64 }) {
+  // A simple masquerade mark: gold disc with two slanted eye slits.
+  const eyeW = size * 0.26, eyeH = size * 0.13;
+  return (
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: C.gold, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: size * 0.1 }}>
+      <View style={{ width: eyeW, height: eyeH, borderRadius: eyeH, backgroundColor: C.bg, transform: [{ rotate: '14deg' }], marginTop: -size * 0.05 }} />
+      <View style={{ width: eyeW, height: eyeH, borderRadius: eyeH, backgroundColor: C.bg, transform: [{ rotate: '-14deg' }], marginTop: -size * 0.05 }} />
+    </View>
+  );
+}
+function Seg({ options, value, onChange, maxEnabled }) {
   return (
     <View style={s.seg}>
       {options.map(([v, label]) => {
         const on = v === value; const disabled = maxEnabled != null && v > maxEnabled;
         return (
           <Pressable key={String(v)} disabled={disabled} onPress={() => { tap(); onChange(v); }}
-            style={[s.segBtn, on && s.segOn, disabled && { opacity: 0.35 }]} accessibilityState={{ selected: on, disabled }}>
+            style={[s.segBtn, on && s.segOn, disabled && { opacity: 0.3 }]} accessibilityState={{ selected: on, disabled }}>
             <Text style={[s.segText, on && s.segTextOn]}>{label}</Text>
           </Pressable>
         );
@@ -199,18 +265,18 @@ function Seg({ s, options, value, onChange, maxEnabled }) {
     </View>
   );
 }
-function Toggle({ s, title, hint, value, onChange }) {
+function Toggle({ title, hint, value, onChange }) {
   return (
     <Pressable style={s.toggleRow} onPress={() => { tap(); onChange(!value); }} accessibilityRole="switch" accessibilityState={{ checked: value }}>
-      <View style={{ flex: 1 }}>
-        <Text style={s.strong}>{title}</Text>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={s.rowTitle}>{title}</Text>
         {hint ? <Text style={s.hint}>{hint}</Text> : null}
       </View>
       <View style={[s.switch, value && s.switchOn]}><View style={[s.knob, value && s.knobOn]} /></View>
     </Pressable>
   );
 }
-function Progress({ s, total, idx }) {
+function Progress({ total, idx }) {
   return (
     <View style={s.progress}>
       {Array.from({ length: total }).map((_, i) => (
@@ -220,201 +286,236 @@ function Progress({ s, total, idx }) {
   );
 }
 
-/* ---------- Setup ---------- */
-function Setup({ s, C, players, sample, scores, settings, error, onAdd, onRemove, update, onStart, onResetScores }) {
+/* ---------- Setup / home ---------- */
+function Setup({ players, sample, scores, settings, error, onAdd, onRemove, update, onStart, onResetScores }) {
   const [name, setName] = useState('');
+  const [rulesOpen, setRulesOpen] = useState(false);
   const maxI = maxImposters(players.length);
   const hasScores = Object.values(scores).some((v) => v > 0);
   const add = () => { if (onAdd(name)) setName(''); };
   const customCount = parseCustom(settings.custom).length;
+  const packCount = settings.cats.filter((c) => PACK_BY_NAME[c]).length;
+  const wordCount = settings.cats.reduce((n, c) => n + (PACK_BY_NAME[c]?.pairs.length || 0), 0) + (settings.cats.includes('Custom') ? customCount : 0);
+  const heroStyle = useEntrance();
+
+  // Gentle breathing glow behind the logo
+  const glow = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(glow, { toValue: 1, duration: 2200, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+      Animated.delay(500),
+    ]));
+    loop.start(); return () => loop.stop();
+  }, [glow]);
+
+  const n = Math.min(settings.imposters, maxI);
+  const togglePack = (c) => { tap(); const on = settings.cats.includes(c); update({ cats: on ? settings.cats.filter((x) => x !== c) : [...settings.cats, c] }); };
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled">
-      <Header s={s} sub="PASS-THE-PHONE WORD GAME" />
-
-      <View style={s.panel}>
-        <View style={s.rowBetween}>
-          <Text style={s.label}>PLAYERS · {players.length}</Text>
-          {sample ? <Text style={s.hint}>Example names, replace with yours</Text> : null}
+      <Animated.View style={[s.hero, heroStyle]}>
+        <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+          <Animated.View style={[s.logoRing, { opacity: glow.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }), transform: [{ scale: glow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.9] }) }] }]} />
+          <Mask size={72} />
         </View>
-        <View style={s.chips}>
+        <Text style={s.logo}>IMPOSTER</Text>
+        <Text style={s.tagline}>Everyone knows the word. Except one of you.</Text>
+      </Animated.View>
+
+      <Btn title="Start game" sub={`${players.length} players · ${n} imposter${n > 1 ? 's' : ''} · ${wordCount} words`} onPress={onStart} />
+      {error ? <Text style={s.error}>{error}</Text> : null}
+
+      <Section title="Players" right={<Text style={s.count}>{players.length}</Text>}>
+        {sample ? <Text style={s.hint}>These are example names. Add your own and they'll be replaced.</Text> : null}
+        <View style={s.playerGrid}>
           {players.length === 0 ? <Text style={s.muted}>No players yet. Add everyone who's playing.</Text> : null}
           {players.map((p, i) => (
-            <View key={p} style={s.chip}>
-              <Text style={s.chipText}>{p}</Text>
-              <Pressable onPress={() => onRemove(i)} hitSlop={8} accessibilityLabel={`Remove ${p}`} style={s.chipX}>
+            <View key={p} style={s.playerChip}>
+              <Avatar name={p} color={AVATAR_COLORS[i % AVATAR_COLORS.length]} size={30} />
+              <Text style={s.playerName} numberOfLines={1}>{p}</Text>
+              <Pressable onPress={() => onRemove(i)} hitSlop={10} accessibilityLabel={`Remove ${p}`} style={s.chipX}>
                 <Text style={s.chipXText}>×</Text>
               </Pressable>
             </View>
           ))}
         </View>
         <View style={s.addRow}>
-          <TextInput value={name} onChangeText={setName} onSubmitEditing={add} placeholder="Add a player's name"
+          <TextInput value={name} onChangeText={setName} onSubmitEditing={add} placeholder="Add a player"
             placeholderTextColor={C.muted} maxLength={20} style={[s.input, { flex: 1 }]} returnKeyType="done" blurOnSubmit={false} />
-          <Pressable onPress={add} style={s.addBtn}><Text style={s.btnText}>Add</Text></Pressable>
+          <Pressable onPress={add} style={s.addBtn} accessibilityLabel="Add player"><Text style={s.addBtnText}>+</Text></Pressable>
         </View>
-      </View>
+      </Section>
 
-      <View style={s.panel}>
-        <Text style={s.label}>RULES FOR THIS GAME</Text>
-        <View style={s.setting}>
-          <Text style={s.strong}>What the imposter gets</Text>
-          <Seg s={s} value={settings.mode} onChange={(v) => update({ mode: v })} options={[['blank', 'No word'], ['similar', 'A similar word']]} />
-          <Text style={s.hint}>{settings.mode === 'blank'
-            ? "The imposter is told they're the imposter and has to bluff."
-            : 'The imposter gets a close word (Coffee vs Tea) and may not even realise they are the odd one out.'}</Text>
-        </View>
-        {settings.mode === 'similar' ? (
-          <Toggle s={s} title="Imposter knows their role" hint={'Off is the classic "Undercover" style.'} value={settings.knows} onChange={(v) => update({ knows: v })} />
-        ) : null}
-        <Toggle s={s} title="Show the category to everyone" hint={settings.mode === 'blank' ? 'The imposter always sees the category as a hint. This shows it to the crew too.' : 'Gives the imposter a fighting chance.'} value={settings.hint} onChange={(v) => update({ hint: v })} />
-        <View style={s.setting}>
-          <Text style={s.strong}>Number of imposters</Text>
-          <Seg s={s} value={settings.imposters} onChange={(v) => update({ imposters: v })} maxEnabled={maxI} options={[[1, '1'], [2, '2'], [3, '3']]} />
-          <Text style={s.hint}>{maxI < 3 ? `Up to ${maxI} with ${players.length} players.` : 'More imposters, more chaos.'}</Text>
-        </View>
-        <View style={s.setting}>
-          <Text style={s.strong}>Discussion timer</Text>
-          <Seg s={s} value={settings.timer} onChange={(v) => update({ timer: v })} options={[[60, '1 min'], [120, '2 min'], [180, '3 min'], [0, 'Off']]} />
-        </View>
-      </View>
-
-      <View style={s.panel}>
-        <Text style={s.label}>WORD CATEGORIES</Text>
-        <View style={s.chips}>
-          {CATEGORIES.map((c) => {
-            const on = settings.cats.includes(c);
+      <Section title="Word packs" right={
+        <Pressable hitSlop={8} onPress={() => { tap(); update({ cats: packCount === PACKS.length ? [] : [...PACK_NAMES, ...(settings.cats.includes('Custom') ? ['Custom'] : [])] }); }}>
+          <Text style={s.linkGold}>{packCount === PACKS.length ? 'Clear all' : 'Select all'}</Text>
+        </Pressable>}>
+        <Text style={s.hint}>{TOTAL_PAIRS} word pairs in {PACKS.length} packs. Tap to switch a pack on or off.</Text>
+        <View style={s.packGrid}>
+          {PACKS.map((p) => {
+            const on = settings.cats.includes(p.name);
             return (
-              <Pressable key={c} onPress={() => { tap(); update({ cats: on ? settings.cats.filter((x) => x !== c) : [...settings.cats, c] }); }}
-                style={[s.cat, on && s.catOn]} accessibilityState={{ selected: on }}>
-                <Text style={[s.catText, on && s.catTextOn]}>{c}{c !== 'Custom' ? `  ${WORDS[c].length}` : ''}</Text>
+              <Pressable key={p.name} onPress={() => togglePack(p.name)} accessibilityState={{ selected: on }}
+                style={[s.pack, on && { borderColor: p.color, backgroundColor: C.surface2 }]}>
+                <View style={[s.packStripe, { backgroundColor: on ? p.color : C.line }]} />
+                <Text style={[s.packName, !on && { color: C.muted }]} numberOfLines={2}>{p.name}</Text>
+                <View style={s.packFoot}>
+                  <Text style={s.packCount}>{p.pairs.length} words</Text>
+                  <View style={[s.check, on && { backgroundColor: p.color, borderColor: p.color }]}>{on ? <Text style={s.checkMark}>✓</Text> : null}</View>
+                </View>
               </Pressable>
             );
           })}
+          <Pressable onPress={() => togglePack('Custom')} accessibilityState={{ selected: settings.cats.includes('Custom') }}
+            style={[s.pack, s.packCustom, settings.cats.includes('Custom') && { borderColor: C.gold, backgroundColor: C.surface2 }]}>
+            <View style={[s.packStripe, { backgroundColor: settings.cats.includes('Custom') ? C.gold : C.line }]} />
+            <Text style={s.packName}>Your words</Text>
+            <View style={s.packFoot}>
+              <Text style={s.packCount}>{customCount} added</Text>
+              <View style={[s.check, settings.cats.includes('Custom') && { backgroundColor: C.gold, borderColor: C.gold }]}>{settings.cats.includes('Custom') ? <Text style={s.checkMark}>✓</Text> : null}</View>
+            </View>
+          </Pressable>
         </View>
         {settings.cats.includes('Custom') ? (
-          <View style={s.setting}>
-            <Text style={s.strong}>Your own words</Text>
+          <View style={{ gap: 6 }}>
             <TextInput multiline value={settings.custom} onChangeText={(t) => update({ custom: t })}
-              placeholder={'One pair per line, e.g.\nShah Rukh, Salman\nGoa, Kerala'} placeholderTextColor={C.muted}
-              style={[s.input, { minHeight: 90, textAlignVertical: 'top' }]} />
-            <Text style={s.hint}>Write "word, similar word". A single word works too in "No word" mode. {customCount} added.</Text>
+              placeholder={'One pair per line, e.g.\nOffice canteen, Food court\nGoa trip, Manali trip'} placeholderTextColor={C.muted}
+              style={[s.input, { minHeight: 96, textAlignVertical: 'top' }]} />
+            <Text style={s.hint}>Write "word, similar word". Inside jokes work great here.</Text>
           </View>
         ) : null}
-      </View>
+      </Section>
 
-      {error ? <Text style={s.error}>{error}</Text> : null}
-      <Btn s={s} variant="red" title="Deal the words" onPress={onStart} />
+      <Section title="Rules">
+        <View style={s.setting}>
+          <Text style={s.rowTitle}>What the imposter gets</Text>
+          <Seg value={settings.mode} onChange={(v) => update({ mode: v })} options={[['blank', 'No word'], ['similar', 'A similar word']]} />
+          <Text style={s.hint}>{settings.mode === 'blank'
+            ? "The imposter is told they're the imposter and sees the category as a hint."
+            : 'The imposter gets a close word (Samosa vs Kachori) and may not realise they are the odd one out.'}</Text>
+        </View>
+        {settings.mode === 'similar' ? (
+          <Toggle title="Imposter knows their role" hint={'Off is the classic "Undercover" style.'} value={settings.knows} onChange={(v) => update({ knows: v })} />
+        ) : null}
+        <Toggle title="Show the category to everyone"
+          hint={settings.mode === 'blank' ? 'The imposter always gets it. This shows it to the crew too.' : 'Gives the imposter a fighting chance.'}
+          value={settings.hint} onChange={(v) => update({ hint: v })} />
+        <View style={s.setting}>
+          <Text style={s.rowTitle}>Imposters</Text>
+          <Seg value={settings.imposters} onChange={(v) => update({ imposters: v })} maxEnabled={maxI} options={[[1, '1'], [2, '2'], [3, '3']]} />
+          {maxI < 3 ? <Text style={s.hint}>Up to {maxI} with {players.length} players.</Text> : null}
+        </View>
+        <View style={s.setting}>
+          <Text style={s.rowTitle}>Discussion timer</Text>
+          <Seg value={settings.timer} onChange={(v) => update({ timer: v })} options={[[60, '1 min'], [120, '2 min'], [180, '3 min'], [0, 'Off']]} />
+        </View>
+      </Section>
 
       {hasScores ? (
-        <View style={s.panel}>
-          <View style={s.rowBetween}>
-            <Text style={s.label}>SCOREBOARD</Text>
-            <LinkBtn s={s} title="Reset scores" onPress={onResetScores} />
-          </View>
-          <ScoreTable s={s} players={players} scores={scores} />
-        </View>
+        <Section title="Scoreboard" right={<LinkBtn title="Reset" onPress={onResetScores} />}>
+          <ScoreTable players={players} scores={scores} />
+        </Section>
       ) : null}
 
-      <View style={s.panel}>
-        <Text style={s.label}>HOW TO PLAY</Text>
-        {[
-          'Pass the phone around. Each player presses and holds the card to see their secret word, then hands it on.',
-          'Everyone has the same word except the imposter.',
-          'Going in the order shown, each person says one word related to their secret word. Go round twice.',
-          'Discuss, then point at the person you suspect. The player with the most votes is accused.',
-          'Catch the imposter: every crew member scores 1, unless the imposter then guesses the word, which earns them 2. Imposter escapes: each imposter scores 3.',
-        ].map((t, i) => <Text key={i} style={s.muted}>{i + 1}. {t}</Text>)}
-      </View>
+      <Section title="How to play" right={<Pressable hitSlop={8} onPress={() => setRulesOpen((o) => !o)}><Text style={s.linkGold}>{rulesOpen ? 'Hide' : 'Show'}</Text></Pressable>}>
+        {rulesOpen ? [
+          'Pass the phone around. Each player presses and holds the card to see their secret, then hands it on.',
+          'Everyone gets the same word except the imposter.',
+          'In the order shown, each person says one word linked to their secret word. Go round twice.',
+          'Discuss, then point at your suspect on the count of three. The player with the most votes is accused.',
+          'Catch the imposter and every crew member scores 1, unless the imposter then guesses the word and steals 2. If the imposter escapes, each imposter scores 3.',
+        ].map((t, i) => (
+          <View key={i} style={s.ruleRow}><Text style={s.ruleNum}>{i + 1}</Text><Text style={[s.muted, { flex: 1 }]}>{t}</Text></View>
+        )) : <Text style={s.hint}>Five steps, two minutes to learn.</Text>}
+      </Section>
     </ScrollView>
   );
 }
 
 /* ---------- Pass ---------- */
-function Pass({ s, players, round, setScreen, quitRound }) {
+function Pass({ players, round, setScreen, quitRound }) {
   const name = players[round.revealIdx];
+  const enter = useEntrance();
   return (
     <View style={s.stage}>
-      <Progress s={s} total={players.length} idx={round.revealIdx} />
-      <Text style={[s.label, s.center]}>HAND THE PHONE TO</Text>
-      <Text style={s.bigName}>{name}</Text>
-      <Text style={[s.muted, s.center]}>Everyone else, look away.</Text>
-      <Btn s={s} title={`I'm ${name}, show my word`} onPress={() => setScreen('reveal')} />
-      <LinkBtn s={s} title="End round and go back to setup" onPress={quitRound} />
+      <Progress total={players.length} idx={round.revealIdx} />
+      <Animated.View style={[{ alignItems: 'center', gap: 14 }, enter]}>
+        <Text style={s.eyebrow}>HAND THE PHONE TO</Text>
+        <Avatar name={name} color={colorFor(players, name)} size={96} />
+        <Text style={s.bigName} numberOfLines={2}>{name}</Text>
+        <Text style={[s.muted, s.center]}>Everyone else, look away.</Text>
+      </Animated.View>
+      <Btn title={`I'm ${name}`} sub="Show my secret" onPress={() => setScreen('reveal')} />
+      <LinkBtn title="End round" onPress={quitRound} />
     </View>
   );
 }
 
-/* ---------- Reveal ---------- */
-function Reveal({ s, players, settings, round, setRound, setScreen }) {
-  const [open, setOpen] = useState(false);
+/* ---------- Reveal ----------
+   Every player's card looks, moves and buzzes the same. Only the words differ,
+   so nobody can tell the imposter from colour, glare, layout or vibration. */
+function Reveal({ players, settings, round, setRound, setScreen }) {
   const [seen, setSeen] = useState(false);
+  const flip = useRef(new Animated.Value(0)).current;
   const i = round.revealIdx;
   const last = i === players.length - 1;
   const isImp = round.imposters.includes(i);
 
-  let title = 'Your word', word = round.word, note = null, redCard = false;
-  // The imposter always gets the category as a hint when they have no word.
-  let showCat = settings.hint;
+  let label = 'YOUR SECRET WORD';
+  let main = round.word;
+  let footLabel = settings.hint ? 'CATEGORY' : 'YOUR TURN';
+  let footText = settings.hint ? round.cat : 'One-word clue, no spelling it out';
+  let note = 'Give clues that prove you know it, without giving it away.';
   if (isImp && settings.mode === 'blank') {
-    title = 'You are the'; word = 'Imposter'; redCard = true; showCat = true;
-    note = 'Use the category hint, listen to the clues, and blend in.';
+    label = 'YOU ARE THE'; main = 'IMPOSTER';
+    footLabel = 'YOUR HINT · CATEGORY'; footText = round.cat;
+    note = 'You have no word. Listen, blend in and work it out.';
   } else if (isImp && settings.mode === 'similar') {
-    word = round.alt;
-    if (settings.knows) { title = "You're the imposter. Your decoy word"; redCard = true; note = 'Everyone else has a different, related word.'; }
+    main = round.alt;
+    if (settings.knows) { label = "YOU'RE THE IMPOSTER · DECOY WORD"; note = 'Everyone else has a different, related word.'; }
   }
 
-  const onOpen = () => {
-    setOpen(true); setSeen(true);
-    if (redCard) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      Vibration.vibrate([0, 120, 80, 120]);
-    } else {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    }
+  const open = () => {
+    setSeen(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    Animated.timing(flip, { toValue: 1, duration: 220, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+  };
+  const close = () => Animated.timing(flip, { toValue: 0, duration: 180, easing: Easing.in(Easing.quad), useNativeDriver: true }).start();
+
+  const frontStyle = {
+    opacity: flip.interpolate({ inputRange: [0, 0.5, 0.51, 1], outputRange: [1, 1, 0, 0] }),
+    transform: [{ perspective: 900 }, { rotateY: flip.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] }) }],
+  };
+  const backStyle = {
+    opacity: flip.interpolate({ inputRange: [0, 0.5, 0.51, 1], outputRange: [0, 0, 1, 1] }),
+    transform: [{ perspective: 900 }, { rotateY: flip.interpolate({ inputRange: [0, 1], outputRange: ['180deg', '360deg'] }) }],
   };
 
   return (
     <View style={s.stage}>
-      <Progress s={s} total={players.length} idx={i} />
-      <Text style={[s.label, s.center]}>{players[i].toUpperCase()}'S SECRET</Text>
-      <Pressable
-        onPressIn={onOpen}
-        onPressOut={() => setOpen(false)}
-        delayLongPress={100000}
-        accessibilityRole="button" accessibilityLabel="Press and hold to see your word"
-        style={[s.card, open && s.cardOpen, open && redCard && s.cardImp]}>
-        {open && redCard ? (
-          <View style={s.face}>
-            <View style={s.impBadge}><Text style={s.impBadgeText}>!</Text></View>
-            <Text style={[s.impLabel, s.center]}>{title.toUpperCase()}</Text>
-            <Text style={s.impSecret}>{word}</Text>
-            {showCat ? (
-              <View style={s.impHint}>
-                <Text style={s.impHintLabel}>YOUR HINT · CATEGORY</Text>
-                <Text style={s.impHintText}>{round.cat}</Text>
-              </View>
-            ) : null}
-            {note ? <Text style={[s.impNote, s.center]}>{note}</Text> : null}
+      <Progress total={players.length} idx={i} />
+      <Text style={[s.eyebrow, s.center]}>{players[i].toUpperCase()}'S SECRET</Text>
+      <Pressable onPressIn={open} onPressOut={close} delayLongPress={100000}
+        accessibilityRole="button" accessibilityLabel="Press and hold to see your secret" style={s.cardWrap}>
+        <Animated.View style={[s.card, s.cardFront, frontStyle]}>
+          <Mask size={72} />
+          <Text style={s.cardHold}>PRESS & HOLD</Text>
+          <Text style={s.cardHoldSub}>Let go to hide</Text>
+        </Animated.View>
+        <Animated.View style={[s.card, s.cardBack, backStyle]}>
+          <Text style={s.cardLabel}>{label}</Text>
+          <Text style={s.cardWord} adjustsFontSizeToFit numberOfLines={2} minimumFontScale={0.6}>{main}</Text>
+          <View style={s.cardFoot}>
+            <Text style={s.cardFootLabel}>{footLabel}</Text>
+            <Text style={s.cardFootText}>{footText}</Text>
           </View>
-        ) : open ? (
-          <View style={s.face}>
-            <Text style={[s.label, s.center]}>{title.toUpperCase()}</Text>
-            <Text style={s.secret}>{word}</Text>
-            {showCat ? <Text style={[s.label, s.center]}>CATEGORY · {round.cat.toUpperCase()}</Text> : null}
-            {note ? <Text style={[s.hint, s.center]}>{note}</Text> : null}
-          </View>
-        ) : (
-          <View style={s.face}>
-            <View style={s.seal}><Text style={s.sealText}>HOLD</Text></View>
-            <Text style={s.sealLabel}>PRESS & HOLD</Text>
-          </View>
-        )}
+          <Text style={s.cardNote}>{note}</Text>
+        </Animated.View>
       </Pressable>
-      <Text style={[s.muted, s.center]}>Press and hold the card. Let go to hide it.</Text>
-      <Btn s={s} disabled={!seen} title={last ? "Everyone's seen their word" : `Done, pass to ${players[i + 1]}`}
+      <Btn disabled={!seen} variant={seen ? 'gold' : 'ghost'}
+        title={last ? "Everyone's seen it. Start clues" : `Done, pass to ${players[i + 1]}`}
         onPress={() => {
-          if (last) { setRound({ ...round }); setScreen('clues'); }
+          if (last) setScreen('clues');
           else { setRound({ ...round, revealIdx: i + 1 }); setScreen('pass'); }
         }} />
     </View>
@@ -422,10 +523,11 @@ function Reveal({ s, players, settings, round, setRound, setScreen }) {
 }
 
 /* ---------- Clues ---------- */
-function Clues({ s, players, settings, round, setScreen, quitRound }) {
+function Clues({ players, settings, round, setScreen, quitRound }) {
   const [left, setLeft] = useState(settings.timer);
   const [running, setRunning] = useState(false);
   const ref = useRef(null);
+  const enter = useEntrance();
 
   useEffect(() => {
     if (!running) return;
@@ -434,7 +536,6 @@ function Clues({ s, players, settings, round, setScreen, quitRound }) {
         if (t <= 1) {
           clearInterval(ref.current); setRunning(false);
           Vibration.vibrate([0, 400, 150, 400]);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
           return 0;
         }
         return t - 1;
@@ -444,139 +545,175 @@ function Clues({ s, players, settings, round, setScreen, quitRound }) {
   }, [running]);
 
   const toggleLabel = running ? 'Pause' : left === 0 ? "Time's up" : left === settings.timer ? 'Start timer' : 'Resume';
+  const pct = settings.timer ? left / settings.timer : 0;
+  const first = players[round.order[0]];
 
   return (
     <ScrollView contentContainerStyle={s.scroll}>
-      <Header s={s} sub={settings.hint ? `CATEGORY · ${round.cat.toUpperCase()}` : 'CLUE ROUND'} />
-      <View style={s.panel}>
-        <Text style={s.label}>CLUE ORDER</Text>
-        <Text style={s.h2}>{players[round.order[0]]} starts</Text>
-        <Text style={s.muted}>Each player says one word linked to their secret word. Go round twice. Don't say the word itself.</Text>
-        <View style={{ gap: 6 }}>
-          {round.order.map((idx, k) => (
-            <View key={idx} style={s.orderRow}>
-              <View style={[s.orderNum, k === 0 && s.orderNumFirst]}><Text style={[s.orderNumText, k === 0 && { color: '#fff' }]}>{k + 1}</Text></View>
-              <Text style={s.strong}>{players[idx]}</Text>
-            </View>
-          ))}
-        </View>
-      </View>
-      {settings.timer ? (
-        <View style={s.panel}>
-          <Text style={s.label}>DISCUSSION</Text>
-          <Text style={[s.timer, left <= 10 && s.timerLow]}>{fmt(left)}</Text>
-          <View style={s.btnRow}>
-            <View style={{ flex: 1 }}><Btn s={s} variant="ghost" title={toggleLabel} disabled={left === 0} onPress={() => setRunning((r) => !r)} /></View>
-            <View style={{ flex: 1 }}><Btn s={s} variant="ghost" title="Reset" onPress={() => { setRunning(false); setLeft(settings.timer); }} /></View>
+      <Animated.View style={[{ gap: 6 }, enter]}>
+        <Text style={s.eyebrow}>{settings.hint ? `CATEGORY · ${round.cat.toUpperCase()}` : 'CLUE ROUND'}</Text>
+        <Text style={s.h1}>{first} goes first</Text>
+        <Text style={s.muted}>One word each, linked to your secret. Go round twice. Never say the word itself.</Text>
+      </Animated.View>
+
+      <Section title="Order">
+        {round.order.map((idx, k) => (
+          <View key={idx} style={[s.orderRow, k === 0 && s.orderFirst]}>
+            <Text style={s.orderNum}>{k + 1}</Text>
+            <Avatar name={players[idx]} color={colorFor(players, players[idx])} size={32} />
+            <Text style={s.rowTitle}>{players[idx]}</Text>
           </View>
-        </View>
+        ))}
+      </Section>
+
+      {settings.timer ? (
+        <Section title="Discussion">
+          <Text style={[s.timer, left <= 10 && { color: C.coral }]}>{fmt(left)}</Text>
+          <View style={s.bar}><View style={[s.barFill, { width: `${pct * 100}%`, backgroundColor: left <= 10 ? C.coral : C.gold }]} /></View>
+          <View style={s.btnRow}>
+            <View style={{ flex: 1 }}><Btn variant="ghost" title={toggleLabel} disabled={left === 0} onPress={() => setRunning((r) => !r)} /></View>
+            <View style={{ flex: 1 }}><Btn variant="ghost" title="Reset" onPress={() => { setRunning(false); setLeft(settings.timer); }} /></View>
+          </View>
+        </Section>
       ) : null}
-      <Btn s={s} variant="red" title="Time to vote" onPress={() => { setRunning(false); setScreen('vote'); }} />
-      <LinkBtn s={s} title="End round and go back to setup" onPress={quitRound} />
+
+      <Btn title="Time to vote" onPress={() => { setRunning(false); setScreen('vote'); }} />
+      <LinkBtn title="End round" onPress={quitRound} />
     </ScrollView>
   );
 }
 
 /* ---------- Vote ---------- */
-function Vote({ s, players, round, setRound, setScreen }) {
+function Vote({ players, round, setRound, setScreen }) {
   const acc = round.accused;
+  const enter = useEntrance();
   return (
     <ScrollView contentContainerStyle={s.scroll}>
-      <Header s={s} sub="VOTE" />
-      <View style={s.panel}>
-        <Text style={s.h2}>Who's the imposter?</Text>
-        <Text style={s.muted}>On the count of three, everyone points at a suspect. Tap the player with the most votes. Tied? Talk it out and vote again between them.</Text>
-        <View style={s.voteGrid}>
-          {players.map((p, i) => (
+      <Animated.View style={[{ gap: 6 }, enter]}>
+        <Text style={s.eyebrow}>VOTE</Text>
+        <Text style={s.h1}>Who's the imposter?</Text>
+        <Text style={s.muted}>On three, everyone points at a suspect. Tap whoever got the most votes. Tied? Argue it out and vote again.</Text>
+      </Animated.View>
+      <View style={s.voteGrid}>
+        {players.map((p, i) => {
+          const on = acc === i;
+          return (
             <Pressable key={p} onPress={() => { tap(); setRound({ ...round, accused: i }); }}
-              style={[s.voteBtn, acc === i && s.voteOn]} accessibilityState={{ selected: acc === i }}>
-              <Text style={s.voteText}>{p}</Text>
+              style={[s.voteBtn, on && s.voteOn]} accessibilityState={{ selected: on }}>
+              <Avatar name={p} color={colorFor(players, p)} size={48} />
+              <Text style={s.voteText} numberOfLines={1}>{p}</Text>
             </Pressable>
-          ))}
-        </View>
+          );
+        })}
       </View>
-      <Btn s={s} variant="red" disabled={acc == null} title={acc == null ? 'Pick a player to accuse' : `Accuse ${players[acc]}`}
-        onPress={() => setScreen('result')} />
-      <LinkBtn s={s} title="Back to clues" onPress={() => setScreen('clues')} />
+      <Btn disabled={acc == null} title={acc == null ? 'Pick a suspect' : `Accuse ${players[acc]}`} onPress={() => setScreen('result')} />
+      <LinkBtn title="Back to clues" onPress={() => setScreen('clues')} />
     </ScrollView>
   );
 }
 
 /* ---------- Result ---------- */
-function Result({ s, players, settings, round, scores, onGuess, onFinish, onAgain, quitRound }) {
+function Result({ players, settings, round, scores, onGuess, onAgain, quitRound }) {
   const accName = players[round.accused];
   const caught = round.imposters.includes(round.accused);
   const impNames = round.imposters.map((i) => players[i]);
   const others = impNames.filter((n) => n !== accName);
   const needGuess = caught && round.deltas == null;
 
-  // Not caught: score immediately
-  useEffect(() => { if (!caught && round.deltas == null) onFinish(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!caught && round.deltas == null) onGuess(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Drum-roll: name pops in after a short pause
+  const pop = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.sequence([
+      Animated.delay(450),
+      Animated.spring(pop, { toValue: 1, useNativeDriver: true, friction: 5, tension: 70 }),
+    ]).start();
+    const t = setTimeout(() => Haptics.notificationAsync(caught ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error).catch(() => {}), 450);
+    return () => clearTimeout(t);
+  }, [pop, caught]);
 
   const altLabel = settings.mode === 'similar' ? "IMPOSTER'S WORD" : 'CATEGORY';
   const altVal = settings.mode === 'similar' ? round.alt : round.cat;
+  const tone = caught ? C.mint : C.coral;
 
   let sub = '';
   if (impNames.length > 1) sub = `The imposters were ${impNames.join(' and ')}.`;
-  else if (!caught) sub = `The imposter was ${impNames[0]}.`;
   if (caught && others.length) sub += ` ${others.join(' and ')} got away.`;
 
   return (
     <ScrollView contentContainerStyle={s.scroll}>
-      <Header s={s} sub="THE REVEAL" />
-      <View style={[s.panel, { alignItems: 'center' }]}>
-        <View style={[s.stamp, { borderColor: caught ? s.goodColor : s.accentColor }]}>
-          <Text style={[s.stampText, { color: caught ? s.goodColor : s.accentColor }]}>{caught ? 'IMPOSTER CAUGHT' : 'IMPOSTER ESCAPED'}</Text>
-        </View>
-        <Text style={[s.h2, s.center]}>{accName} {caught ? 'was an imposter' : 'was innocent'}</Text>
-        {sub ? <Text style={[s.muted, s.center]}>{sub}</Text> : null}
+      <View style={[s.spotlight, { borderColor: tone }]}>
+        <LinearGradient colors={[caught ? 'rgba(61,220,151,0.18)' : 'rgba(255,92,122,0.22)', 'rgba(0,0,0,0)']} style={StyleSheet.absoluteFill} />
+        <Text style={[s.stamp, { color: tone, borderColor: tone }]}>{caught ? 'IMPOSTER CAUGHT' : 'IMPOSTER ESCAPED'}</Text>
+        <Animated.View style={{ alignItems: 'center', gap: 10, opacity: pop, transform: [{ scale: pop.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }) }] }}>
+          {caught ? (
+            <>
+              <Avatar name={accName} color={C.coral} size={84} />
+              <Text style={s.resultName}>{accName}</Text>
+              <Text style={[s.resultLine, { color: C.coral }]}>was the imposter</Text>
+            </>
+          ) : (
+            <>
+              <Text style={s.resultSmall}>{accName} was innocent.{'\n'}The imposter was</Text>
+              <View style={s.impRow}>
+                {impNames.map((n) => (
+                  <View key={n} style={{ alignItems: 'center', gap: 6 }}>
+                    <Avatar name={n} color={C.coral} size={impNames.length > 1 ? 64 : 84} />
+                    <Text style={[s.resultName, impNames.length > 1 && { fontSize: 28 }]}>{n}</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
+        </Animated.View>
+        {sub ? <Text style={[s.muted, s.center]}>{sub.trim()}</Text> : null}
       </View>
 
       {needGuess ? (
-        <View style={s.panel}>
-          <Text style={s.label}>LAST CHANCE</Text>
+        <Section title="Last chance">
           <Text style={s.h2}>{accName}, guess the word</Text>
-          <Text style={s.muted}>Say your guess out loud. Then the group decides. The word stays hidden until you choose.</Text>
+          <Text style={s.muted}>Say your guess out loud. The group decides if it's right. The word stays hidden until you choose.</Text>
           <View style={s.btnRow}>
-            <View style={{ flex: 1 }}><Btn s={s} title="They got it" onPress={() => onGuess(true)} /></View>
-            <View style={{ flex: 1 }}><Btn s={s} variant="ghost" title="Wrong guess" onPress={() => onGuess(false)} /></View>
+            <View style={{ flex: 1 }}><Btn title="Got it" onPress={() => onGuess(true)} /></View>
+            <View style={{ flex: 1 }}><Btn variant="ghost" title="Wrong" onPress={() => onGuess(false)} /></View>
           </View>
-        </View>
+        </Section>
       ) : round.deltas ? (
         <>
-          <View style={s.panel}>
-            <View style={s.btnRow}>
-              <View style={s.wordBox}><Text style={s.label}>CREW WORD</Text><Text style={s.wordBig}>{round.word}</Text></View>
-              <View style={s.wordBox}><Text style={s.label}>{altLabel}</Text><Text style={s.wordBig}>{altVal}</Text></View>
-            </View>
-            <Text style={s.muted}>{caught
-              ? (round.guessed ? `${accName} guessed the word and steals 2 points.` : `${accName} couldn't guess it. Crew scores 1 point each.`)
-              : 'Each imposter scores 3 points.'}</Text>
+          <View style={s.wordsRow}>
+            <View style={s.wordBox}><Text style={s.eyebrow}>CREW WORD</Text><Text style={s.wordBig}>{round.word}</Text></View>
+            <View style={s.wordBox}><Text style={s.eyebrow}>{altLabel}</Text><Text style={s.wordBig}>{altVal}</Text></View>
           </View>
-          <View style={s.panel}>
-            <Text style={s.label}>SCOREBOARD</Text>
-            <ScoreTable s={s} players={players} scores={scores} deltas={round.deltas} imposters={impNames} />
-          </View>
-          <Btn s={s} variant="red" title="Next round" onPress={onAgain} />
-          <Btn s={s} variant="ghost" title="Change players or rules" onPress={quitRound} />
+          <Text style={[s.muted, s.center]}>{caught
+            ? (round.guessed ? `${accName} guessed it and steals 2 points.` : `${accName} couldn't guess it. Crew scores 1 point each.`)
+            : 'Each imposter scores 3 points.'}</Text>
+          <Section title="Scoreboard">
+            <ScoreTable players={players} scores={scores} deltas={round.deltas} imposters={impNames} />
+          </Section>
+          <Btn title="Next round" onPress={onAgain} />
+          <Btn variant="ghost" title="Change players or rules" onPress={quitRound} />
         </>
       ) : null}
     </ScrollView>
   );
 }
 
-function ScoreTable({ s, players, scores, deltas = {}, imposters = [] }) {
+function ScoreTable({ players, scores, deltas = {}, imposters = [] }) {
   const rows = players.map((p) => [p, scores[p] || 0]).sort((a, b) => b[1] - a[1]);
   const top = rows.length ? rows[0][1] : 0;
   return (
     <View>
-      {rows.map(([p, v]) => (
-        <View key={p} style={s.scoreRow}>
+      {rows.map(([p, v], k) => (
+        <View key={p} style={[s.scoreRow, k === rows.length - 1 && { borderBottomWidth: 0 }]}>
+          <Text style={s.rank}>{k + 1}</Text>
+          <Avatar name={p} color={colorFor(players, p)} size={28} />
           <View style={s.scoreName}>
-            <Text style={[s.body, v === top && top > 0 && { fontWeight: '700' }]}>{p}</Text>
+            <Text style={[s.rowTitle, v === top && top > 0 && { color: C.gold }]} numberOfLines={1}>{p}</Text>
             {imposters.includes(p) ? <View style={s.tag}><Text style={s.tagText}>IMPOSTER</Text></View> : null}
           </View>
-          <Text style={s.scoreVal}>{v}{deltas[p] ? <Text style={s.delta}>  +{deltas[p]}</Text> : null}</Text>
+          {deltas[p] ? <Text style={s.delta}>+{deltas[p]}</Text> : null}
+          <Text style={s.scoreVal}>{v}</Text>
         </View>
       ))}
     </View>
@@ -584,110 +721,124 @@ function ScoreTable({ s, players, scores, deltas = {}, imposters = [] }) {
 }
 
 /* ---------- Styles ---------- */
-const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+const s = StyleSheet.create({
+  scroll: { padding: 18, paddingBottom: 48, gap: 18, maxWidth: 560, width: '100%', alignSelf: 'center' },
+  stage: { flex: 1, padding: 18, gap: 22, justifyContent: 'center', maxWidth: 560, width: '100%', alignSelf: 'center' },
+  center: { textAlign: 'center' },
 
-function makeStyles(C) {
-  const st = StyleSheet.create({
-    fill: { flex: 1 },
-    scroll: { padding: 16, paddingBottom: 40, gap: 16, maxWidth: 560, width: '100%', alignSelf: 'center' },
-    stage: { flex: 1, padding: 16, gap: 20, justifyContent: 'center', maxWidth: 560, width: '100%', alignSelf: 'center' },
-    center: { textAlign: 'center' },
-    brand: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-    tape: { backgroundColor: C.accent, paddingHorizontal: 8, paddingVertical: 4, transform: [{ rotate: '-2deg' }] },
-    tapeText: { color: C.accentInk, fontFamily: MONO, fontSize: 11, letterSpacing: 1.5 },
-    h1: { color: C.ink, fontSize: 44, fontWeight: '900', letterSpacing: -0.5 },
-    h2: { color: C.ink, fontSize: 28, fontWeight: '900', lineHeight: 32 },
-    label: { color: C.muted, fontFamily: MONO, fontSize: 11, letterSpacing: 1.5 },
-    muted: { color: C.muted, fontSize: 15, lineHeight: 22 },
-    hint: { color: C.muted, fontSize: 13, lineHeight: 19 },
-    strong: { color: C.ink, fontSize: 16, fontWeight: '600' },
-    body: { color: C.ink, fontSize: 16 },
-    error: { color: C.accent, fontSize: 15 },
-    panel: { backgroundColor: C.surface, borderColor: C.line, borderWidth: 1, borderRadius: 14, padding: 18, gap: 14 },
-    rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-    setting: { gap: 8 },
+  hero: { alignItems: 'center', gap: 10, paddingTop: 34, paddingBottom: 4 },
+  logoRing: { position: 'absolute', width: 72, height: 72, borderRadius: 36, borderWidth: 2, borderColor: C.gold },
+  logo: { fontFamily: F.display, color: C.ink, fontSize: 52, letterSpacing: 2, marginTop: 8 },
+  tagline: { fontFamily: F.body, color: C.muted, fontSize: 15, textAlign: 'center' },
 
-    btn: { backgroundColor: C.ink, paddingVertical: 15, paddingHorizontal: 18, borderRadius: 12, alignItems: 'center' },
-    btnText: { color: C.bg, fontSize: 17, fontWeight: '700' },
-    btnRed: { backgroundColor: C.accent, paddingVertical: 15, paddingHorizontal: 18, borderRadius: 12, alignItems: 'center' },
-    btnRedText: { color: C.accentInk, fontSize: 17, fontWeight: '700' },
-    btnGhost: { borderColor: C.line, borderWidth: 1.5, paddingVertical: 14, paddingHorizontal: 18, borderRadius: 12, alignItems: 'center' },
-    btnGhostText: { color: C.ink, fontSize: 17, fontWeight: '600' },
-    btnRow: { flexDirection: 'row', gap: 10 },
-    link: { alignSelf: 'center', padding: 6 },
-    linkText: { color: C.muted, textDecorationLine: 'underline', fontSize: 14 },
+  h1: { fontFamily: F.display, color: C.ink, fontSize: 34, lineHeight: 38 },
+  h2: { fontFamily: F.display, color: C.ink, fontSize: 26, lineHeight: 30 },
+  eyebrow: { fontFamily: F.bodyBold, color: C.muted, fontSize: 11, letterSpacing: 2 },
+  muted: { fontFamily: F.body, color: C.muted, fontSize: 15, lineHeight: 22 },
+  hint: { fontFamily: F.body, color: C.muted, fontSize: 13, lineHeight: 19 },
+  rowTitle: { fontFamily: F.bodySemi, color: C.ink, fontSize: 16 },
+  error: { fontFamily: F.bodySemi, color: C.coral, fontSize: 15, textAlign: 'center' },
 
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    chip: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.bg, borderColor: C.line, borderWidth: 1.5, borderRadius: 999, paddingLeft: 12, paddingRight: 4, paddingVertical: 4, gap: 4 },
-    chipText: { color: C.ink, fontWeight: '500', fontSize: 15 },
-    chipX: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-    chipXText: { color: C.muted, fontSize: 18, lineHeight: 20 },
-    addRow: { flexDirection: 'row', gap: 8 },
-    addBtn: { backgroundColor: C.ink, borderRadius: 10, paddingHorizontal: 18, justifyContent: 'center' },
-    input: { color: C.ink, backgroundColor: C.bg, borderColor: C.line, borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 11, fontSize: 16 },
+  section: { backgroundColor: C.surface, borderColor: C.line, borderWidth: 1, borderRadius: 20, padding: 18, gap: 14 },
+  sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sectionTitle: { fontFamily: F.displaySemi, color: C.ink, fontSize: 20 },
+  count: { fontFamily: F.bodyBold, color: C.goldInk, backgroundColor: C.gold, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 2, overflow: 'hidden', fontSize: 13 },
+  setting: { gap: 8 },
 
-    seg: { flexDirection: 'row', backgroundColor: C.bg, borderColor: C.line, borderWidth: 1.5, borderRadius: 10, padding: 3, gap: 3 },
-    segBtn: { flex: 1, paddingVertical: 9, borderRadius: 7, alignItems: 'center' },
-    segOn: { backgroundColor: C.surface, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
-    segText: { color: C.muted, fontWeight: '600', fontSize: 14 },
-    segTextOn: { color: C.ink },
-    toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    switch: { width: 50, height: 30, borderRadius: 15, backgroundColor: C.line, padding: 3 },
-    switchOn: { backgroundColor: C.good },
-    knob: { width: 24, height: 24, borderRadius: 12, backgroundColor: C.surface },
-    knobOn: { transform: [{ translateX: 20 }] },
+  btn: { paddingVertical: 16, paddingHorizontal: 20, borderRadius: 16, alignItems: 'center', gap: 2 },
+  btnGold: { backgroundColor: C.gold, shadowColor: C.gold, shadowOpacity: 0.35, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
+  btnCoral: { backgroundColor: C.coral },
+  btnGhost: { backgroundColor: 'transparent', borderColor: C.line, borderWidth: 1.5 },
+  btnText: { fontFamily: F.display, color: C.goldInk, fontSize: 20 },
+  btnGhostText: { fontFamily: F.bodySemi, color: C.ink, fontSize: 16 },
+  btnSub: { fontFamily: F.bodySemi, color: C.goldInk, opacity: 0.7, fontSize: 13 },
+  btnRow: { flexDirection: 'row', gap: 10 },
+  link: { alignSelf: 'center', padding: 6 },
+  linkText: { fontFamily: F.body, color: C.muted, textDecorationLine: 'underline', fontSize: 14 },
+  linkGold: { fontFamily: F.bodySemi, color: C.gold, fontSize: 14 },
 
-    cat: { backgroundColor: C.bg, borderColor: C.line, borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
-    catOn: { backgroundColor: C.crew, borderColor: C.crew },
-    catText: { color: C.muted, fontWeight: '500', fontSize: 14 },
-    catTextOn: { color: '#fff' },
+  avatar: { alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontFamily: F.display, color: '#14101F' },
+  playerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  playerChip: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: C.surface2, borderRadius: 999, paddingLeft: 4, paddingRight: 6, paddingVertical: 4, maxWidth: '100%' },
+  playerName: { fontFamily: F.bodySemi, color: C.ink, fontSize: 15, flexShrink: 1 },
+  chipX: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  chipXText: { color: C.muted, fontSize: 20, lineHeight: 22 },
+  addRow: { flexDirection: 'row', gap: 8 },
+  addBtn: { backgroundColor: C.gold, borderRadius: 14, width: 52, alignItems: 'center', justifyContent: 'center' },
+  addBtnText: { fontFamily: F.display, color: C.goldInk, fontSize: 28, lineHeight: 32 },
+  input: { fontFamily: F.body, color: C.ink, backgroundColor: C.bg2, borderColor: C.line, borderWidth: 1.5, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
 
-    progress: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 5 },
-    dot: { width: 22, height: 6, borderRadius: 3, backgroundColor: C.line },
-    dotDone: { backgroundColor: C.ink },
-    dotNow: { backgroundColor: C.crew },
-    bigName: { color: C.crew, fontSize: 56, fontWeight: '900', textAlign: 'center', lineHeight: 60 },
+  packGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  pack: { flexBasis: '47%', flexGrow: 1, minHeight: 92, backgroundColor: C.bg2, borderColor: C.line, borderWidth: 1.5, borderRadius: 16, padding: 12, paddingTop: 16, gap: 6, overflow: 'hidden', justifyContent: 'space-between' },
+  packCustom: { borderStyle: 'dashed' },
+  packStripe: { position: 'absolute', top: 0, left: 0, right: 0, height: 5 },
+  packName: { fontFamily: F.displaySemi, color: C.ink, fontSize: 17, lineHeight: 20 },
+  packFoot: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  packCount: { fontFamily: F.body, color: C.muted, fontSize: 12 },
+  check: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
+  checkMark: { color: '#14101F', fontSize: 13, fontFamily: F.bodyBold },
 
-    card: { width: '100%', maxWidth: 340, aspectRatio: 3 / 4, alignSelf: 'center', borderRadius: 22, backgroundColor: C.sealed, alignItems: 'center', justifyContent: 'center', padding: 24, borderWidth: 2, borderColor: C.sealed, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 16, shadowOffset: { width: 0, height: 10 }, elevation: 6 },
-    cardOpen: { backgroundColor: C.surface, borderColor: C.crew },
-    cardImp: { backgroundColor: C.accent, borderColor: C.accent, shadowColor: C.accent, shadowOpacity: 0.55, shadowRadius: 24 },
-    impBadge: { width: 64, height: 64, borderRadius: 32, borderWidth: 3, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-    impBadgeText: { color: '#FFFFFF', fontSize: 38, fontWeight: '900', lineHeight: 42 },
-    impLabel: { color: '#FFFFFF', opacity: 0.85, fontFamily: MONO, fontSize: 12, letterSpacing: 2 },
-    impSecret: { color: '#FFFFFF', fontSize: 46, fontWeight: '900', textAlign: 'center', lineHeight: 50, textTransform: 'uppercase', letterSpacing: 1 },
-    impHint: { backgroundColor: 'rgba(0,0,0,0.22)', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16, alignItems: 'center', gap: 2 },
-    impHintLabel: { color: '#FFFFFF', opacity: 0.8, fontFamily: MONO, fontSize: 10, letterSpacing: 1.5 },
-    impHintText: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
-    impNote: { color: '#FFFFFF', opacity: 0.9, fontSize: 14, lineHeight: 20, maxWidth: 240 },
-    face: { alignItems: 'center', gap: 12 },
-    seal: { width: 80, height: 80, borderRadius: 40, borderWidth: 2, borderStyle: 'dashed', borderColor: C.sealedInk, alignItems: 'center', justifyContent: 'center' },
-    sealText: { color: C.sealedInk, fontFamily: MONO, fontSize: 12, letterSpacing: 1.5 },
-    sealLabel: { color: C.sealedInk, opacity: 0.7, fontFamily: MONO, fontSize: 11, letterSpacing: 1.5 },
-    secret: { color: C.ink, fontSize: 42, fontWeight: '900', textAlign: 'center', lineHeight: 46 },
-    secretImp: { color: C.accent },
+  seg: { flexDirection: 'row', backgroundColor: C.bg2, borderRadius: 14, padding: 4, gap: 4 },
+  segBtn: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  segOn: { backgroundColor: C.surface2, borderWidth: 1, borderColor: C.gold },
+  segText: { fontFamily: F.bodySemi, color: C.muted, fontSize: 14 },
+  segTextOn: { color: C.ink },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  switch: { width: 50, height: 30, borderRadius: 15, backgroundColor: C.line, padding: 3 },
+  switchOn: { backgroundColor: C.gold },
+  knob: { width: 24, height: 24, borderRadius: 12, backgroundColor: C.ink },
+  knobOn: { transform: [{ translateX: 20 }], backgroundColor: C.goldInk },
+  ruleRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  ruleNum: { fontFamily: F.display, color: C.gold, fontSize: 18, width: 18 },
 
-    orderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.bg, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10 },
-    orderNum: { width: 26, height: 26, borderRadius: 13, backgroundColor: C.line, alignItems: 'center', justifyContent: 'center' },
-    orderNumFirst: { backgroundColor: C.crew },
-    orderNumText: { color: C.ink, fontFamily: MONO, fontSize: 12 },
-    timer: { color: C.ink, fontFamily: MONO, fontSize: 64, textAlign: 'center', fontVariant: ['tabular-nums'] },
-    timerLow: { color: C.accent },
+  progress: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 6 },
+  dot: { width: 22, height: 6, borderRadius: 3, backgroundColor: C.line },
+  dotDone: { backgroundColor: C.muted },
+  dotNow: { backgroundColor: C.gold, width: 34 },
+  bigName: { fontFamily: F.display, color: C.ink, fontSize: 52, lineHeight: 56, textAlign: 'center' },
 
-    voteGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-    voteBtn: { flexGrow: 1, flexBasis: '45%', backgroundColor: C.bg, borderColor: C.line, borderWidth: 2, borderRadius: 12, paddingVertical: 16, paddingHorizontal: 10, alignItems: 'center' },
-    voteOn: { borderColor: C.accent, backgroundColor: C.surface },
-    voteText: { color: C.ink, fontWeight: '600', fontSize: 17, textAlign: 'center' },
+  // The secret card: identical for every player.
+  cardWrap: { width: '100%', maxWidth: 340, aspectRatio: 3 / 4, alignSelf: 'center' },
+  card: { ...StyleSheet.absoluteFillObject, borderRadius: 26, padding: 24, alignItems: 'center', justifyContent: 'center', backfaceVisibility: 'hidden', borderWidth: 1.5 },
+  cardFront: { backgroundColor: C.surface2, borderColor: C.line, gap: 14 },
+  cardBack: { backgroundColor: C.surface2, borderColor: C.line, gap: 16 },
+  cardHold: { fontFamily: F.bodyBold, color: C.ink, fontSize: 14, letterSpacing: 2.5, marginTop: 8 },
+  cardHoldSub: { fontFamily: F.body, color: C.muted, fontSize: 13 },
+  cardLabel: { fontFamily: F.bodyBold, color: C.muted, fontSize: 12, letterSpacing: 2, textAlign: 'center' },
+  cardWord: { fontFamily: F.display, color: C.ink, fontSize: 44, lineHeight: 48, textAlign: 'center' },
+  cardFoot: { backgroundColor: C.bg2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16, alignItems: 'center', gap: 2, alignSelf: 'stretch' },
+  cardFootLabel: { fontFamily: F.bodyBold, color: C.muted, fontSize: 10, letterSpacing: 1.6 },
+  cardFootText: { fontFamily: F.displaySemi, color: C.ink, fontSize: 18, textAlign: 'center' },
+  cardNote: { fontFamily: F.body, color: C.muted, fontSize: 13, lineHeight: 19, textAlign: 'center', maxWidth: 250 },
 
-    stamp: { borderWidth: 2, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6, transform: [{ rotate: '-3deg' }] },
-    stampText: { fontFamily: MONO, fontSize: 12, letterSpacing: 2 },
-    wordBox: { flex: 1, backgroundColor: C.bg, borderRadius: 10, padding: 12, gap: 2 },
-    wordBig: { color: C.ink, fontSize: 22, fontWeight: '800' },
-    scoreRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: C.line },
-    scoreName: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
-    scoreVal: { color: C.ink, fontFamily: MONO, fontSize: 15 },
-    delta: { color: C.good, fontSize: 13 },
-    tag: { backgroundColor: C.accent, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
-    tagText: { color: C.accentInk, fontFamily: MONO, fontSize: 10, letterSpacing: 1 },
-  });
-  return { ...st, goodColor: C.good, accentColor: C.accent };
-}
+  orderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 14 },
+  orderFirst: { backgroundColor: C.surface2, borderWidth: 1, borderColor: C.gold },
+  orderNum: { fontFamily: F.display, color: C.muted, fontSize: 16, width: 18, textAlign: 'center' },
+  timer: { fontFamily: F.display, color: C.ink, fontSize: 72, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  bar: { height: 8, borderRadius: 4, backgroundColor: C.bg2, overflow: 'hidden' },
+  barFill: { height: '100%', borderRadius: 4 },
+
+  voteGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  voteBtn: { flexBasis: '30%', flexGrow: 1, backgroundColor: C.surface, borderColor: C.line, borderWidth: 1.5, borderRadius: 18, paddingVertical: 16, paddingHorizontal: 8, alignItems: 'center', gap: 8 },
+  voteOn: { borderColor: C.gold, backgroundColor: C.surface2 },
+  voteText: { fontFamily: F.bodySemi, color: C.ink, fontSize: 15 },
+
+  spotlight: { borderWidth: 1.5, borderRadius: 24, padding: 22, alignItems: 'center', gap: 16, overflow: 'hidden', backgroundColor: C.surface },
+  stamp: { fontFamily: F.bodyBold, fontSize: 12, letterSpacing: 2.5, borderWidth: 2, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6, transform: [{ rotate: '-3deg' }] },
+  resultName: { fontFamily: F.display, color: C.ink, fontSize: 40, lineHeight: 44, textAlign: 'center' },
+  resultLine: { fontFamily: F.displaySemi, fontSize: 20 },
+  resultSmall: { fontFamily: F.bodySemi, color: C.muted, fontSize: 16, lineHeight: 23, textAlign: 'center' },
+  impRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 20 },
+  wordsRow: { flexDirection: 'row', gap: 10 },
+  wordBox: { flex: 1, backgroundColor: C.surface, borderColor: C.line, borderWidth: 1, borderRadius: 16, padding: 14, gap: 4 },
+  wordBig: { fontFamily: F.display, color: C.ink, fontSize: 22, lineHeight: 26 },
+
+  scoreRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.line },
+  rank: { fontFamily: F.display, color: C.muted, fontSize: 15, width: 18, textAlign: 'center' },
+  scoreName: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  scoreVal: { fontFamily: F.display, color: C.ink, fontSize: 20, minWidth: 28, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  delta: { fontFamily: F.bodyBold, color: C.mint, fontSize: 13 },
+  tag: { backgroundColor: C.coral, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  tagText: { fontFamily: F.bodyBold, color: '#1A0A0E', fontSize: 9, letterSpacing: 1 },
+});
